@@ -17,6 +17,7 @@ from random import randint
 from typing import *
 
 from xml.dom import minidom
+from xml.etree import ElementTree
 from xml.dom.minidom import Element
 
 from urllib3.util.timeout import Timeout
@@ -60,7 +61,7 @@ BASIC_BODY_PARAMS = {
 # parse options
 parser = optparse.OptionParser(
     usage="%prog [options] [command]",
-    description="Commands: init, status, fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
+    description="Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
                 "Use status for cached account and event energy, init to refresh. "
                 "Use brawl rank to see points and nearby ranks, or brawl all to spend "
                 "available Brawl energy. Other battle commands "
@@ -537,7 +538,7 @@ class TUApiClient:
             check_result: bool = True,
             battle: bool = False
         ):
-        no_retry = battle or method_name == 'fuseCard'
+        no_retry = battle or method_name in ('fuseCard', 'upgradeCard')
         try_no = 0
         tries = (self.defaultTries) if (tries is None) else (tries)
         while (try_no < tries):
@@ -1170,6 +1171,8 @@ def run_command(client, words):
             if not state or not state.get("user_data"):
                 raise ApiError("Could not load account status")
         status(client)
+    elif command == "upgrade" and words[1:] in (["deck"], ["deck", "preview"]):
+        upgrade_deck(client, preview=len(words) == 3)
     elif command == "fuse" and words[1:] in (["deck"], ["deck", "preview"]):
         fuse_deck(client, preview=len(words) == 3)
     elif command == "brawl" and len(words) == 2 and words[1].lower() == "rank":
@@ -1190,7 +1193,7 @@ def run_command(client, words):
     elif words == ["help"]:
         parser.print_help()
     else:
-        raise ApiError("Commands: init, status, fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
+        raise ApiError("Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
 
 
 def execute(client, words):
@@ -1242,9 +1245,7 @@ def _find_cards_generator(name_or_regex: str, extra_predicate = None):
 BASE_CARD_SETS = {1, 1000, 2500}
 
 
-def deck_fusion_plan(deck, decks, inventory):
-    # A copy can be shared by multiple decks. Keep the highest count required
-    # by any other deck, and reserve every unchanged slot in this one.
+def eligible_deck_cards(deck):
     for key, quantity in deck['cards'].items():
         cid = int(key)
         card = id_to_cards.get(cid)
@@ -1253,6 +1254,15 @@ def deck_fusion_plan(deck, decks, inventory):
             continue
         if not card.get('orig_set') or card['orig_set'] in BASE_CARD_SETS or card['set'] in BASE_CARD_SETS:
             continue
+        yield cid, int(quantity)
+
+
+def deck_fusion_plan(deck, decks, inventory):
+    # A copy can be shared by multiple decks. Keep the highest count required
+    # by any other deck, and reserve every unchanged slot in this one.
+    for cid, quantity in eligible_deck_cards(deck):
+        key = str(cid)
+        card = id_to_cards[cid]
         targets = [target for target in fusion_into_cards.get(cid, [])
                    if target in id_to_cards
                    and id_to_cards[target]['fusion'] == card['fusion'] + 1
@@ -1273,7 +1283,7 @@ def deck_fusion_plan(deck, decks, inventory):
             owned -= cost
 
 
-def fuse_deck(client, preview=False):
+def load_active_deck(client):
     if not id_to_cards or not fusion_from_cards:
         raise ApiError("Mount cards_section_*.xml and fusion_recipes_cj2.xml (see README)")
     state = client.battle_request("init")
@@ -1282,6 +1292,54 @@ def fuse_deck(client, preview=False):
     deck = decks.get(deck_id) if isinstance(decks, dict) else None
     if not deck or not deck.get('cards') or not state.get('user_cards'):
         raise ApiError("Missing active deck or inventory")
+    return state, deck_id, deck
+
+
+def upgrade_deck(client, preview=False):
+    path = os.path.join(os.path.expanduser(XML_DIR), 'levels.xml')
+    try:
+        levels = ElementTree.parse(path)
+    except (OSError, ElementTree.ParseError) as error:
+        raise ApiError(f"Cannot load {path}: {error}") from error
+    costs = {(int(row.findtext('rarity')), int(row.findtext('level'))): int(row.findtext('sp_cost'))
+             for row in levels.findall('card_level') if row.findtext('sp_cost')}
+    state, deck_id, deck = load_active_deck(client)
+    sp = int(state['user_data']['salvage'])
+    steps = 0
+    print(f"Deck #{deck_id}: {sp} SP" + (" (preview)" if preview else ""))
+    for source, count in eligible_deck_cards(deck):
+        for _ in range(count):
+            cid = source
+            while 'next_id' in id_to_cards[cid]:
+                card = id_to_cards[cid]
+                target = card['next_id']
+                cost = costs.get((card['rarity'], card['level']))
+                if not cost or target not in id_to_cards:
+                    print(f"Skip {_cn(cid)}: missing level data")
+                    break
+                if sp < cost:
+                    print(f"Skip {_cn(cid)}: need {cost} SP, have {sp}")
+                    break
+                if preview:
+                    sp -= cost
+                else:
+                    reply = client.upgradeCard(cid, in_deck=True)
+                    balance = (reply.get('user_data') or {}).get('salvage')
+                    if (str(reply.get('result')).lower() not in ('1', 'true')
+                            or not str(balance).isdecimal() or int(balance) >= sp):
+                        raise ApiError(f"Cannot confirm upgrade of {_cn(cid)}. Refresh with init.")
+                    sp = int(balance)
+                print(f"  {_cn(cid)} => {_cn(target)} | {sp} SP left")
+                steps += 1
+                cid = target
+    if steps and not preview:
+        client.battle_request("init")
+    print(f"{steps} upgrade(s), {sp} SP left")
+
+
+def fuse_deck(client, preview=False):
+    state, deck_id, deck = load_active_deck(client)
+    decks = state['user_decks']
     plan = list(deck_fusion_plan(deck, decks, state['user_cards']))
     print(f"Deck #{deck_id}: {len(plan)} available fusion(s)")
     cards = [int(cid) for cid, count in deck['cards'].items() for _ in range(int(count))]
@@ -1705,7 +1763,7 @@ with PoolManager(1,
         try:
             if not args:
                 continue
-            if args[0] in ('init', 'status', 'arena', 'brawl', 'war', 'help') or args[:2] == ['fuse', 'deck']:
+            if args[0] in ('init', 'status', 'upgrade', 'arena', 'brawl', 'war', 'help') or args[:2] == ['fuse', 'deck']:
                 execute(client, args)
                 continue
             if (args[0] in ('exit', 'quit')):
@@ -1733,7 +1791,7 @@ with PoolManager(1,
             else:
                 print(
                     f'ERROR: unknown command: {line} (supported: '
-                    f'[ init | status | grab | hunt | fuse | salvage | buyback | buy20 '
+                    f'[ init | status | grab | hunt | upgrade | fuse | salvage | buyback | buy20 '
                     f'| card | dump | deck | dom | arena | brawl [all|rank] | war | help | exit/quit ])')
         except Exception as e:
             print(f'ERROR: failed processing command {args[0]}: {e}')

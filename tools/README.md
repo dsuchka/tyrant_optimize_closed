@@ -56,6 +56,8 @@ or `exit` to quit. For a single command, use one of the examples below.
 | --- | --- |
 | `tu_grabber init` | Refresh account data and show status. |
 | `tu_grabber status` | Show player resources, active event names and event energy. |
+| `tu_grabber upgrade deck preview` | Estimate upgrades and remaining SP without spending anything. |
+| `tu_grabber upgrade deck` | Spend available SP on eligible cards in the active attack deck. |
 | `tu_grabber fuse deck preview` | List ready fusions in the active attack deck without changing anything. |
 | `tu_grabber fuse deck` | Fuse eligible copies and put each result back into the active deck. |
 | `tu_grabber hunt` | List arena opponents and their IDs. |
@@ -86,14 +88,29 @@ refills or waits for energy to recharge.
 If a battle times out or the outcome is unclear, check `tu_grabber grab`
 before starting another fight.
 
-## Deck fusion
+## Deck upgrades and fusion
 
-Deck fusion requires `cards_section_*.xml` and `fusion_recipes_cj2.xml` in
-`data/`. Add the following line to the Docker shortcut before the image name.
+Both commands require `cards_section_*.xml` and `fusion_recipes_cj2.xml` in
+`data/`. Upgrades also use `levels.xml` for the SP cost of each level.
+Add the following line to the Docker shortcut before the image name.
 
 ```sh
     -v "$PWD/data:/root/3pp/tyrant_optimize/data" \
 ```
+
+### Upgrade cards
+
+Run `tu_grabber upgrade deck preview` to see the plan. Then run
+`tu_grabber upgrade deck` to **spend salvage points (SP)**. Each copy is
+upgraded one level at a time in the order returned by the server. If the
+next level costs too much, the command tries the next copy. It skips
+commanders, dominions, base sets 1, 1000 and 2500, their derivatives and
+cards of unknown origin. It never fuses cards or buys SP.
+
+The command checks the remaining SP after every upgrade and stops on an
+unconfirmed response. Completed upgrades remain in effect.
+
+### Fuse cards
 
 Run `tu_grabber fuse deck preview` first. Both commands read the current deck
 and inventory from the server. The preview lists the ingredients and result
