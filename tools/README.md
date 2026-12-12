@@ -1,0 +1,72 @@
+# TU Deck Grabber
+
+Run these commands from the repository root in Bash or Zsh with Docker running.
+The grabber talks to the game server directly. Each battle command spends one
+available attack if the server accepts it.
+
+## Set up once
+
+Build a Python image with the two dependencies inside Docker.
+
+```sh
+docker build -t tu-deck-grabber - <<'DOCKERFILE'
+FROM python:3.12-slim
+RUN pip install --no-cache-dir urllib3 certifi
+ENTRYPOINT ["python", "/tools/tu-deck-grabber.py"]
+DOCKERFILE
+```
+
+Copy the [sample configuration](.tu-deck-grabber.ini) outside the checkout.
+Skip the copy if you already have a config.
+
+```sh
+cp -n tools/.tu-deck-grabber.ini ~/.tu-deck-grabber.ini
+chmod 600 ~/.tu-deck-grabber.ini
+```
+
+Edit `~/.tu-deck-grabber.ini`. Set `default_login` in `[CORE]` to the name of
+your account section, for example `my_first_account`. Fill in `user_id`,
+`password`, `syncode`, `kong_id`, `kong_token` and `kong_name` using the form
+values from your own game's `api.php?message=init` request in the browser's
+Network panel. Keep the file private. Preserve form encoding, including
+`%2B` for a literal plus sign.
+
+## Run
+
+Define this shortcut in your terminal from the repository root. The Docker
+volume keeps the opponent database and command history across runs.
+
+```sh
+tu_grabber() {
+  docker run --rm -it \
+    -v "$PWD/tools:/tools:ro" \
+    -v "$HOME/.tu-deck-grabber.ini:/config.ini:ro" \
+    -v tu-grabber-state:/root \
+    tu-deck-grabber -c /config.ini "$@"
+}
+
+tu_grabber --help
+tu_grabber hunt
+```
+
+Run `tu_grabber` by itself for the interactive prompt. Type `help` for usage
+or `exit` to quit. For a single command, use one of the examples below.
+
+| Command | Action |
+| --- | --- |
+| `tu_grabber hunt` | List arena opponents and their IDs. |
+| `tu_grabber grab` | Show the opponent's deck from the last battle. |
+| `tu_grabber arena` | Fight the first available arena opponent. |
+| `tu_grabber arena 12345` | Fight a specific opponent. Replace 12345 with an ID from `hunt`. |
+| `tu_grabber brawl` | Play one Brawl fight. |
+| `tu_grabber war` | Attack the core (slot 1) in the current guild war. |
+| `tu_grabber war 3` | Attack slot 3 instead. |
+| `tu_grabber -u my_second_account grab` | Read the last battle for a different configured account. |
+
+If a battle times out or the outcome is unclear, check `tu_grabber grab`
+before starting another fight.
+
+By default, cards appear as numeric IDs. For names, add
+`-v "$PWD/data:/root/3pp/tyrant_optimize/data"` to the Docker options in
+the shortcut. The grabber reads `cards_section_*.xml` there and writes
+`.pck` caches alongside them.

@@ -59,7 +59,10 @@ BASIC_BODY_PARAMS = {
 
 # parse options
 parser = optparse.OptionParser(
-    usage='Usage: %prog [options]'
+    usage="%prog [options] [command]",
+    description="Commands: hunt, grab, arena [target_user_id], brawl, war [slot_id], exit. "
+                "Each battle command plays one fight. Arena defaults to the first "
+                "available opponent and war to slot 1."
 )
 
 parser.add_option('-u', '--user', metavar='LOGIN', action='store', help='select user')
@@ -74,7 +77,7 @@ parser.add_option('-b', '--user-db', metavar='FILE',
 (options, args) = parser.parse_args()
 
 # parse config
-config = configparser.ConfigParser()
+config = configparser.ConfigParser(interpolation=None)
 config_fname = os.path.expanduser(options.config)
 if not os.path.exists(config_fname):
     print('ERROR: no such config file: {}'.format(config_fname))
@@ -482,6 +485,10 @@ class TUApiRequestData:
     def getBodyParamsEncoded(self):
         return encodeUrlParams(self.body_params)
 
+class ApiError(Exception):
+    pass
+
+
 class TUApiClient:
     def __init__(self, http, login, defaultTries = 3):
         self.http = http
@@ -511,21 +518,36 @@ class TUApiClient:
             method_name,
             request_data,
             tries = None,
-            check_result: bool = True
+            check_result: bool = True,
+            battle: bool = False
         ):
         try_no = 0
         tries = (self.defaultTries) if (tries is None) else (tries)
         while (try_no < tries):
             try_no += 1
-            r = http.request(
+            r = self.http.request(
                 request_data.verb,
                 '{}://{}/{}?{}'.format(PROTOCOL, API_HOST, API_PATH, request_data.getUrlParamsEncoded()),
                 headers = STATIC_HEADERS,
                 decode_content = True,
-                preload_content = False,
+                retries = False if battle else None,
+                redirect = not battle,
                 body = request_data.getBodyParamsEncoded()
             )
-            data = r.read().decode('UTF-8')
+            if r.status != 200:
+                raise ApiError(f'{method_name}: HTTP {r.status}')
+            data = r.data.decode('UTF-8')
+            if battle:
+                if not data:
+                    raise ApiError(f'{method_name}: empty response')
+                resp = json.loads(data)
+                if not isinstance(resp, dict):
+                    raise ApiError(f'{method_name}: expected a JSON object')
+                if str(resp.get('result')).lower() in ('0', 'false') or resp.get('error'):
+                    reason = resp.get('result_message') or resp.get('error') or 'request rejected'
+                    raise ApiError(f'{method_name}: {reason}')
+                self.__enrich_last_data(resp)
+                return resp
             if not data:
                 print('WARN: {}: no data (try #{})'.format(method_name, try_no))
                 continue
@@ -560,6 +582,13 @@ class TUApiClient:
         request_data.setDefaultParams(api_stat_name or method_name)
         request_data.updateBodyParams(body_params)
         return request_data
+
+    def battle_request(self, message, **params):
+        rd = self.__mkRequestData(message, params or {'dummy': 'data'})
+        rd.updateBodyParams({'message': message})
+        # A retry after a timeout could spend another attack.
+        return self.__run_api_req_with_retries(message, rd, tries=1, check_result=False,
+                                               battle=True)
 
     def getUserAccount(self):
         rd = self.__mkRequestData('getUserAccount', { 'udid': 'n/a' }, api_stat_name = None)
@@ -759,6 +788,61 @@ class TUApiClient:
         txt += self.getCardsText0(self.lastUserCards, 'num_owned', card_id2name_resolver)
         return txt
 
+def arena_target(client, requested):
+    data = client.battle_request("getHuntingTargets")
+    if str((data.get("user_data") or {}).get("stamina")) == "0":
+        raise ApiError("No arena stamina")
+    targets = data.get("hunting_targets") or {}
+    entries = targets.items() if isinstance(targets, dict) else enumerate(targets)
+    for key, entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        uid = entry.get("user_id", key if isinstance(targets, dict) else None)
+        if str(uid).isdigit() and int(uid) > 0 and requested in (None, int(uid)):
+            return int(uid)
+    raise ApiError("No matching arena opponent. Run hunt to refresh the list.")
+
+
+def play_battle(client, mode, selection):
+    if mode == "arena":
+        target = arena_target(client, selection)
+        reply = client.battle_request("startHuntingBattle", target_user_id=target)
+    elif mode == "brawl":
+        reply = client.battle_request("fightBrawlBattle")
+    else:
+        war = client.battle_request("updateFactionWar").get("faction_war")
+        if not isinstance(war, dict) or not war:
+            raise ApiError("No active guild war")
+        if str(war.get("battle_energy")) == "0":
+            raise ApiError("No guild war energy")
+        reply = client.battle_request("startFactionWarBattle", slot_id=selection or 1)
+
+    battle = reply.get("battle_data")
+    if not isinstance(battle, dict) or not battle:
+        raise ApiError("Missing battle_data. Check the last battle with grab.")
+    battle_id = battle.get("battle_id")
+    if battle.get("winner") is None and battle.get("end_time") in (None, "", 0, "0"):
+        if not str(battle_id).isdigit() or int(battle_id) <= 0:
+            raise ApiError("Missing battle ID. Check the last battle with grab.")
+        reply = client.battle_request("playCard", battle_id=battle_id,
+                            host_id=PERSONAL_BODY_PARAMS["user_id"], skip=1)
+        result = reply.get("battle_data")
+        if not isinstance(result, dict) or str(result.get("battle_id", battle_id)) != str(battle_id):
+            raise ApiError("Cannot match battle result. Check with grab.")
+        battle = {**battle, **result}
+
+    winner = str(battle.get("winner")).lower()
+    if winner in ("1", "true"):
+        outcome = "Win"
+    elif winner in ("0", "false"):
+        outcome = "Lose"
+    else:
+        raise ApiError("Outcome unknown. Use grab to check before starting another battle.")
+    print(f"{mode}: {outcome} (battle {battle_id}, opponent {battle.get('enemy_name') or '?'})")
+    if battle.get("card_map") and "host_is_attacker" in battle:
+        print_deck(battle, mode=mode)
+
+
 def doHuntAndEnrichUserDb(client):
     global orig_res
     res = orig_res = client.getHuntingTargets()
@@ -768,6 +852,7 @@ def doHuntAndEnrichUserDb(client):
     res = res['hunting_targets']
     for (uid, entry) in res.items():
         new_entry = UserDbEntry(entry)
+        print(f'arena {new_entry.user_id}  {new_entry}')
         old_entry = user_db.getByUserId(new_entry.user_id)
         if old_entry is None:
             user_db.append(new_entry)
@@ -794,17 +879,24 @@ def doGrabLastDeck(client, *custom_suffix):
     if (not res) or ('battle_data' not in res):
         print('WARN: grab failed')
         return
-    res = res['battle_data']
-    enemy_id = int(res['enemy_id'] or -1)
+    print_deck(res['battle_data'], *custom_suffix)
+
+
+def print_deck(res, *custom_suffix, mode=None):
+    enemy_id = int(res.get('enemy_id') or -1)
     enemy_name = res['enemy_name'] if ('enemy_name' in res) else '__UNNAMED__'
-    enemy_size = int(res['eds'] or 1000)
-    host_size = int(res['hds'] or 1000)
+    enemy_size = int(res.get('eds') or 1000)
+    host_size = int(res.get('hds') or 1000)
     enemy_udb_entry = user_db.id2entry[enemy_id] if (enemy_id in user_db.id2entry) else None
-    end_time = int(res['end_time']) if ('end_time' in res) else int(time.time())
-    winner = int(res['winner']) if ('winner' in res) else None
+    end_time = int(res.get('end_time') or time.time())
+    winner = str(res['winner']).lower() in ('1', 'true') if res.get('winner') is not None else None
     rewards_list = res['rewards'] if ('rewards' in res) else None
-    host_is_attacker = bool(res['host_is_attacker'])
-    enemy_commander_id = int(res['defend_commander' if host_is_attacker else 'attack_commander'])
+    host_is_attacker = str(res['host_is_attacker']).lower() in ('1', 'true')
+    commander = res.get('defend_commander' if host_is_attacker else 'attack_commander')
+    if not commander or not isinstance(res.get('card_map'), dict):
+        print("Incomplete deck data")
+        return
+    enemy_commander_id = int(commander)
     card_map = dict((int(k), int(v)) for (k, v) in res['card_map'].items())
     is_attacker_card = lambda x: 1 <= x <= 50
     is_attacker_fort = lambda x: 51 <= x < 100
@@ -850,30 +942,33 @@ def doGrabLastDeck(client, *custom_suffix):
                 if 'conquest_influence' in rewards:
                     game_type = 'CQ'
 
+    if mode:
+        game_type = {'arena': 'Arena', 'brawl': 'Brawl', 'war': 'GW'}[mode]
+
     # deck header
     enemy_guild_name = enemy_udb_entry and enemy_udb_entry.guild_name or '__UNKNOWN__'
     out = ''
     fmt_name = lambda n: re.sub(r'(?a)[^\w]', '_', n)
-    if config.getboolean('CORE', 'output_game_type'):
+    if config.getboolean('CORE', 'output_game_type', fallback=False):
         out += game_type + '.'
-    if config.getboolean('CORE', 'output_timestamp'):
+    if config.getboolean('CORE', 'output_timestamp', fallback=False):
         out += time.strftime('%Y%m%d', time.localtime(end_time)) + '.'
-    if config.getboolean('CORE', 'output_winlose'):
+    if config.getboolean('CORE', 'output_winlose', fallback=False):
         if winner is not None:
             out += 'Win.' if winner else 'Lose.'
         else:
             out += 'BIP.' # Battle In Progress
-    if config.getboolean('CORE', 'output_pvp_points'):
+    if config.getboolean('CORE', 'output_pvp_points', fallback=False):
         if pvp_points is not None:
             out += 'pvp{:02d}.'.format(pvp_points)
-    if config.getboolean('CORE', 'output_hds'):
+    if config.getboolean('CORE', 'output_hds', fallback=False):
         out += 'hds{:02d}.'.format(host_size)
-    if config.getboolean('CORE', 'output_eds'):
+    if config.getboolean('CORE', 'output_eds', fallback=False):
         out += 'eds{:02d}.'.format(enemy_size)
-    if config.getboolean('CORE', 'output_guild'):
+    if config.getboolean('CORE', 'output_guild', fallback=False):
         out += fmt_name(enemy_guild_name) + '.'
     out += fmt_name(enemy_name)
-    if config.getboolean('CORE', 'output_missing'):
+    if config.getboolean('CORE', 'output_missing', fallback=False):
         missing_cards = enemy_size - enemy_played_cards_count
         if (missing_cards > 0):
             out += '.m{}'.format(missing_cards)
@@ -890,7 +985,7 @@ def doGrabLastDeck(client, *custom_suffix):
 
     # append cards
     card_ids_ordered = list(enemy_card_id_to_count.keys())
-    sort_key = (lambda cid: getCardNameById(cid)) if config.getboolean('CORE', 'sort_cards_by_name') else (lambda cid: cid)
+    sort_key = (lambda cid: getCardNameById(cid)) if config.getboolean('CORE', 'sort_cards_by_name', fallback=False) else (lambda cid: cid)
     card_ids_ordered.sort(reverse=False, key=sort_key)
     for card_id in card_ids_ordered:
         count = enemy_card_id_to_count[card_id]
@@ -899,6 +994,34 @@ def doGrabLastDeck(client, *custom_suffix):
             out += ' #' + str(count)
 
     print('Grabbed deck: ' + out)
+
+def run_command(client, words):
+    command = words[0].lower()
+    if command in ("arena", "war", "brawl"):
+        selection = None
+        if len(words) > 1:
+            if command == "brawl" or len(words) != 2 or not re.fullmatch(r"[1-9][0-9]*", words[1]):
+                raise ApiError("Expected arena [target_user_id], brawl or war [slot_id]")
+            selection = int(words[1])
+        play_battle(client, command, selection)
+    elif command == "grab":
+        doGrabLastDeck(client, *words[1:])
+    elif command == "hunt" and len(words) == 1:
+        doHuntAndEnrichUserDb(client)
+    elif words == ["help"]:
+        parser.print_help()
+    else:
+        raise ApiError("Commands: hunt, grab, arena [target_user_id], brawl, war [slot_id], exit")
+
+
+def execute(client, words):
+    try:
+        run_command(client, words)
+    except (ApiError, urllib3.exceptions.HTTPError, OSError, ValueError, KeyError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+    return 0
+
 
 ## configure readline
 
@@ -914,7 +1037,6 @@ if os.path.exists(histfile):
     readline.read_history_file(histfile)
 if not _win32:
     readline.set_history_length(1000)
-    readline.read_init_file()
     atexit.register(readline.write_history_file, histfile)
 
 
@@ -1288,6 +1410,8 @@ with PoolManager(1,
         ) as http:
 
     client = TUApiClient(http, login)
+    if args:
+        sys.exit(execute(client, args))
 
     while True:
         try:
@@ -1323,6 +1447,11 @@ with PoolManager(1,
                 c = c.lower()
             word = word + c if word else c
         try:
+            if not args:
+                continue
+            if args[0] in ('arena', 'brawl', 'war', 'help'):
+                execute(client, args)
+                continue
             if (args[0] in ('exit', 'quit')):
                 break
             elif (args[0] == 'init'):
@@ -1357,7 +1486,7 @@ with PoolManager(1,
                 print(
                     f'ERROR: unknown command: {line} (supported: '
                     f'[ init | grab | hunt | fuse | salvage | buyback | buy20 '
-                    f'| card | dump | deck | dom | exit/quit ])')
+                    f'| card | dump | deck | dom | arena | brawl | war | help | exit/quit ])')
         except Exception as e:
             print(f'ERROR: failed processing command {args[0]}: {e}')
             import traceback
