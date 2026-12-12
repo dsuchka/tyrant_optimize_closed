@@ -59,10 +59,15 @@ or `exit` to quit. For a single command, use one of the examples below.
 | `tu_grabber arena` | Fight the first available arena opponent. |
 | `tu_grabber arena 12345` | Fight a specific opponent. Replace 12345 with an ID from `hunt`. |
 | `tu_grabber brawl` | Play one Brawl fight. |
+| `tu_grabber brawl rank` | Show your rank, points and up to three ranks on each side without spending energy. |
 | `tu_grabber brawl all` | Play consecutive Brawl fights until the available energy runs out. |
 | `tu_grabber war` | Attack the core (slot 1) in the current guild war. |
 | `tu_grabber war 3` | Attack slot 3 instead. |
 | `tu_grabber -u my_second_account grab` | Read the last battle for a different configured account. |
+
+`brawl rank` marks your row with `>`. During a guild Brawl, it shows the
+guild standings and your personal points separately. Only ranks returned
+by the server are available.
 
 `brawl all` checks event energy before each fight. It stops on an API error,
 an uncertain outcome, or a balance that fails to decrease. It never buys

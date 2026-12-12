@@ -60,8 +60,9 @@ BASIC_BODY_PARAMS = {
 # parse options
 parser = optparse.OptionParser(
     usage="%prog [options] [command]",
-    description="Commands: hunt, grab, arena [target_user_id], brawl [all], war [slot_id], exit. "
-                "Use brawl all to spend available Brawl energy. Other battle commands "
+    description="Commands: hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
+                "Use brawl rank to see points and nearby ranks, or brawl all to spend "
+                "available Brawl energy. Other battle commands "
                 "play one fight. Arena defaults to the first "
                 "available opponent and war to slot 1."
 )
@@ -844,6 +845,66 @@ def play_battle(client, mode, selection):
         print_deck(battle, mode=mode)
 
 
+def show_brawl_rank(client):
+    state = client.battle_request("init")
+    if not state.get("active_brawl_data"):
+        print("No active Brawl.")
+        return
+
+    player = state.get("player_brawl_data") or {}
+    user = state.get("user_data") or {}
+    reply = client.battle_request("getBrawlLeaderboard")
+    entries = reply.get("brawl_leaderboard") or []
+    if isinstance(entries, dict):
+        entries = entries.values()
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        rank = str(entry.get("rank"))
+        if rank.isdecimal() and int(rank) > 0:
+            rows.append((int(rank), entry))
+    rows.sort(key=lambda row: row[0])
+
+    # Player rows may also carry a faction ID. Match those by user ID only.
+    guild_board = any(row.get("faction_id") for _, row in rows) and not any(
+        str(row.get("user_id", "")).isdigit() and int(row["user_id"]) > 0
+        for _, row in rows
+    )
+    if guild_board:
+        key = "faction_id"
+        own_id = player.get(key) or user.get(key)
+        label = "Your guild"
+        print(f"Personal points: {player.get('points', '?')}")
+    else:
+        key = "user_id"
+        own_id = user.get(key) or PERSONAL_BODY_PARAMS[key]
+        label = "You"
+
+    own = None
+    if own_id and str(own_id) != "0":
+        own = next((row for _, row in rows if str(row.get(key)) == str(own_id)), None)
+    if own is None and guild_board:
+        print("Your guild is missing from the returned leaderboard.")
+        return
+    rank = own["rank"] if own else player.get("current_rank")
+    fallback_points = "?" if guild_board else player.get("points", "?")
+    points = (own or {}).get("points", fallback_points)
+    if not str(rank).isdecimal() or int(rank) == 0:
+        print(f"{label}: rank unavailable, {points} points")
+        return
+    rank = int(rank)
+    print(f"{label}: #{rank}, {points} points")
+    nearby = [(place, row) for place, row in rows if abs(place - rank) <= 3]
+    if not any(row is not own for _, row in nearby):
+        print("No nearby ranks returned.")
+        return
+    print("    Rank     Points  Name")
+    for place, row in nearby:
+        marker = ">" if row is own else " "
+        print(f"{marker} {place:>6} {str(row.get('points', '?')):>10}  {row.get('name') or '?'}")
+
+
 def play_all_brawl(client):
     previous_energy = None
     completed = 0
@@ -1023,13 +1084,15 @@ def print_deck(res, *custom_suffix, mode=None):
 
 def run_command(client, words):
     command = words[0].lower()
-    if command == "brawl" and len(words) == 2 and words[1].lower() == "all":
+    if command == "brawl" and len(words) == 2 and words[1].lower() == "rank":
+        show_brawl_rank(client)
+    elif command == "brawl" and len(words) == 2 and words[1].lower() == "all":
         play_all_brawl(client)
     elif command in ("arena", "war", "brawl"):
         selection = None
         if len(words) > 1:
             if command == "brawl" or len(words) != 2 or not re.fullmatch(r"[1-9][0-9]*", words[1]):
-                raise ApiError("Expected arena [target_user_id], brawl [all] or war [slot_id]")
+                raise ApiError("Expected arena [target_user_id], brawl [all|rank] or war [slot_id]")
             selection = int(words[1])
         play_battle(client, command, selection)
     elif command == "grab":
@@ -1039,7 +1102,7 @@ def run_command(client, words):
     elif words == ["help"]:
         parser.print_help()
     else:
-        raise ApiError("Commands: hunt, grab, arena [target_user_id], brawl [all], war [slot_id], exit")
+        raise ApiError("Commands: hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
 
 
 def execute(client, words):
@@ -1514,7 +1577,7 @@ with PoolManager(1,
                 print(
                     f'ERROR: unknown command: {line} (supported: '
                     f'[ init | grab | hunt | fuse | salvage | buyback | buy20 '
-                    f'| card | dump | deck | dom | arena | brawl [all] | war | help | exit/quit ])')
+                    f'| card | dump | deck | dom | arena | brawl [all|rank] | war | help | exit/quit ])')
         except Exception as e:
             print(f'ERROR: failed processing command {args[0]}: {e}')
             import traceback
