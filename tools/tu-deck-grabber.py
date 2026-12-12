@@ -60,7 +60,7 @@ BASIC_BODY_PARAMS = {
 # parse options
 parser = optparse.OptionParser(
     usage="%prog [options] [command]",
-    description="Commands: init, status, hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
+    description="Commands: init, status, fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
                 "Use status for cached account and event energy, init to refresh. "
                 "Use brawl rank to see points and nearby ranks, or brawl all to spend "
                 "available Brawl energy. Other battle commands "
@@ -537,6 +537,7 @@ class TUApiClient:
             check_result: bool = True,
             battle: bool = False
         ):
+        no_retry = battle or method_name == 'fuseCard'
         try_no = 0
         tries = (self.defaultTries) if (tries is None) else (tries)
         while (try_no < tries):
@@ -546,14 +547,14 @@ class TUApiClient:
                 '{}://{}/{}?{}'.format(PROTOCOL, API_HOST, API_PATH, request_data.getUrlParamsEncoded()),
                 headers = STATIC_HEADERS,
                 decode_content = True,
-                retries = False if battle else None,
-                redirect = not battle,
+                retries = False if no_retry else None,
+                redirect = not no_retry,
                 body = request_data.getBodyParamsEncoded()
             )
             if r.status != 200:
                 raise ApiError(f'{method_name}: HTTP {r.status}')
             data = r.data.decode('UTF-8')
-            if battle:
+            if no_retry:
                 if not data:
                     raise ApiError(f'{method_name}: empty response')
                 resp = json.loads(data)
@@ -1169,6 +1170,8 @@ def run_command(client, words):
             if not state or not state.get("user_data"):
                 raise ApiError("Could not load account status")
         status(client)
+    elif command == "fuse" and words[1:] in (["deck"], ["deck", "preview"]):
+        fuse_deck(client, preview=len(words) == 3)
     elif command == "brawl" and len(words) == 2 and words[1].lower() == "rank":
         show_brawl_rank(client)
     elif command == "brawl" and len(words) == 2 and words[1].lower() == "all":
@@ -1187,7 +1190,7 @@ def run_command(client, words):
     elif words == ["help"]:
         parser.print_help()
     else:
-        raise ApiError("Commands: init, status, hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
+        raise ApiError("Commands: init, status, fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
 
 
 def execute(client, words):
@@ -1236,9 +1239,86 @@ def _find_cards_generator(name_or_regex: str, extra_predicate = None):
             yield (c_id, c)
     return
 
+BASE_CARD_SETS = {1, 1000, 2500}
+
+
+def deck_fusion_plan(deck, decks, inventory):
+    # A copy can be shared by multiple decks. Keep the highest count required
+    # by any other deck, and reserve every unchanged slot in this one.
+    for key, quantity in deck['cards'].items():
+        cid = int(key)
+        card = id_to_cards.get(cid)
+        if not card:
+            print(f"Skip #{cid}: missing card XML")
+            continue
+        if not card.get('orig_set') or card['orig_set'] in BASE_CARD_SETS or card['set'] in BASE_CARD_SETS:
+            continue
+        targets = [target for target in fusion_into_cards.get(cid, [])
+                   if target in id_to_cards
+                   and id_to_cards[target]['fusion'] == card['fusion'] + 1
+                   and len(fusion_from_cards[target]) == 1]
+        if len(targets) != 1:
+            continue
+        target = targets[0]
+        cost = fusion_from_cards[target][cid]
+        if cost < 2:
+            continue
+        other = max((int((d.get('cards') or {}).get(key, 0))
+                     for d in decks.values() if d is not deck), default=0)
+        owned = int(inventory.get(key, {}).get('num_owned') or 0)
+        for remaining in range(int(quantity), 0, -1):
+            if owned - cost < max(other, remaining - 1):
+                break
+            yield cid, target, cost, owned - cost < remaining
+            owned -= cost
+
+
+def fuse_deck(client, preview=False):
+    if not id_to_cards or not fusion_from_cards:
+        raise ApiError("Mount cards_section_*.xml and fusion_recipes_cj2.xml (see README)")
+    state = client.battle_request("init")
+    decks = state.get('user_decks') or {}
+    deck_id = str((state.get('user_data') or {}).get('active_deck'))
+    deck = decks.get(deck_id) if isinstance(decks, dict) else None
+    if not deck or not deck.get('cards') or not state.get('user_cards'):
+        raise ApiError("Missing active deck or inventory")
+    plan = list(deck_fusion_plan(deck, decks, state['user_cards']))
+    print(f"Deck #{deck_id}: {len(plan)} available fusion(s)")
+    cards = [int(cid) for cid, count in deck['cards'].items() for _ in range(int(count))]
+
+    def save(ids):
+        reply = client.setDeckCards(int(deck_id), int(deck.get('dominion_id') or 0),
+                                    int(deck['commander_id']), ids)
+        if not reply or str(reply.get('result')).lower() not in ('1', 'true'):
+            raise ApiError(f"Check deck #{deck_id}. Expected cards: {ids}")
+
+    for source, target, cost, release in plan:
+        print(f"  {cost} x {_cn(source)} => {_cn(target)}")
+        if preview:
+            continue
+        slot = cards.index(source)
+        # Release only the copy needed by this recipe. Restore the slot if
+        # the server refuses the fusion.
+        if release:
+            save(cards[:slot] + cards[slot + 1:])
+        try:
+            reply = client.fuseCard(target)
+            if not reply or str(reply.get('result')).lower() not in ('1', 'true'):
+                raise ApiError(f"Could not confirm fusion of {_cn(target)}")
+        except Exception:
+            if release:
+                save(cards)
+            raise
+        cards[slot] = target
+        save(cards)
+    if plan and not preview:
+        client.battle_request("init")
+        print(f"Updated deck #{deck_id}.")
+
+
 def cmd_fuse(client, args):
     if (len(args) < 2):
-        print('USAGE: fuse <"Card Name"|id> [in-deck]')
+        print('USAGE: fuse <"Card Name"|id> [in-deck] or fuse deck [preview]')
         return
     g = _find_cards_generator(args[1]) # find cards by name or /regex/
     c_id, c = next(g, (None, None))
@@ -1625,7 +1705,7 @@ with PoolManager(1,
         try:
             if not args:
                 continue
-            if args[0] in ('init', 'status', 'arena', 'brawl', 'war', 'help'):
+            if args[0] in ('init', 'status', 'arena', 'brawl', 'war', 'help') or args[:2] == ['fuse', 'deck']:
                 execute(client, args)
                 continue
             if (args[0] in ('exit', 'quit')):

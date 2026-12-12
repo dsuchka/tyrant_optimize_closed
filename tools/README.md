@@ -56,6 +56,8 @@ or `exit` to quit. For a single command, use one of the examples below.
 | --- | --- |
 | `tu_grabber init` | Refresh account data and show status. |
 | `tu_grabber status` | Show player resources, active event names and event energy. |
+| `tu_grabber fuse deck preview` | List ready fusions in the active attack deck without changing anything. |
+| `tu_grabber fuse deck` | Fuse eligible copies and put each result back into the active deck. |
 | `tu_grabber hunt` | List arena opponents and their IDs. |
 | `tu_grabber grab` | Show the opponent's deck from the last battle. |
 | `tu_grabber arena` | Fight the first available arena opponent. |
@@ -83,6 +85,30 @@ refills or waits for energy to recharge.
 
 If a battle times out or the outcome is unclear, check `tu_grabber grab`
 before starting another fight.
+
+## Deck fusion
+
+Deck fusion requires `cards_section_*.xml` and `fusion_recipes_cj2.xml` in
+`data/`. Add the following line to the Docker shortcut before the image name.
+
+```sh
+    -v "$PWD/data:/root/3pp/tyrant_optimize/data" \
+```
+
+Run `tu_grabber fuse deck preview` first. Both commands read the current deck
+and inventory from the server. The preview lists the ingredients and result
+for each slot. Running `tu_grabber fuse deck` **consumes cards permanently**.
+
+Only direct recipes using identical, ready copies are eligible. The command
+skips ambiguous recipes, commanders, dominions, and base sets 1, 1000 and
+2500 including their derivatives. It reserves copies required by other deck
+slots and saved decks. It does not spend SP to level cards.
+
+When a recipe needs the equipped copy, the command temporarily removes it,
+then saves the result in that slot. If a request fails, check the deck and
+inventory in game before retrying. Earlier fusions remain in effect.
+
+## Card names
 
 By default, cards appear as numeric IDs. For names, add
 `-v "$PWD/data:/root/3pp/tyrant_optimize/data"` to the Docker options in
