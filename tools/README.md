@@ -54,6 +54,8 @@ or `exit` to quit. For a single command, use one of the examples below.
 
 | Command | Action |
 | --- | --- |
+| `tu_grabber init` | Refresh account data and show status. |
+| `tu_grabber status` | Show player resources, active event names and event energy. |
 | `tu_grabber hunt` | List arena opponents and their IDs. |
 | `tu_grabber grab` | Show the opponent's deck from the last battle. |
 | `tu_grabber arena` | Fight the first available arena opponent. |
@@ -64,6 +66,12 @@ or `exit` to quit. For a single command, use one of the examples below.
 | `tu_grabber war` | Attack the core (slot 1) in the current guild war. |
 | `tu_grabber war 3` | Attack slot 3 instead. |
 | `tu_grabber -u my_second_account grab` | Read the last battle for a different configured account. |
+
+In the interactive prompt, `status` uses the latest data received in this
+session. It runs `init` if the cache is empty, including on a standalone
+`tu_grabber status` call. Use `init` to refresh after energy regenerates.
+Status covers Brawl, Guild War, Conquest and Raid. Energy is shown as
+current/maximum when available. `?` means the server omitted the balance.
 
 `brawl rank` marks your row with `>`. During a guild Brawl, it shows the
 guild standings and your personal points separately. Only ranks returned

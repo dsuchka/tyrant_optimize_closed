@@ -60,7 +60,8 @@ BASIC_BODY_PARAMS = {
 # parse options
 parser = optparse.OptionParser(
     usage="%prog [options] [command]",
-    description="Commands: hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
+    description="Commands: init, status, hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
+                "Use status for cached account and event energy, init to refresh. "
                 "Use brawl rank to see points and nearby ranks, or brawl all to spend "
                 "available Brawl energy. Other battle commands "
                 "play one fight. Arena defaults to the first "
@@ -492,6 +493,9 @@ class ApiError(Exception):
 
 
 class TUApiClient:
+    EVENT_KEYS = ('active_brawl_data', 'player_brawl_data', 'active_war_event',
+                  'faction_war', 'current_raids', 'raid_info', 'conquest_data')
+
     def __init__(self, http, login, defaultTries = 3):
         self.http = http
         self.defaultTries = defaultTries
@@ -499,9 +503,19 @@ class TUApiClient:
         self.lastUserCards = {}
         self.lastUserDecks = {}
         self.lastUserData = {}
+        self.lastEventData = None
         self.login = login
 
-    def __enrich_last_data(self, resp):
+    def __enrich_last_data(self, resp, method_name):
+        # A full init drops expired events. Other replies only update returned fields.
+        if method_name == 'init':
+            if not resp.get('user_data'):
+                return
+            self.lastEventData = {}
+        if self.lastEventData is not None:
+            for key in self.EVENT_KEYS:
+                if key in resp:
+                    self.lastEventData[key] = resp[key]
         if ('buyback_data' in resp):
             self.lastBuybackData = resp['buyback_data']
         if ('user_cards' in resp):
@@ -548,7 +562,7 @@ class TUApiClient:
                 if str(resp.get('result')).lower() in ('0', 'false') or resp.get('error'):
                     reason = resp.get('result_message') or resp.get('error') or 'request rejected'
                     raise ApiError(f'{method_name}: {reason}')
-                self.__enrich_last_data(resp)
+                self.__enrich_last_data(resp, method_name)
                 return resp
             if not data:
                 print('WARN: {}: no data (try #{})'.format(method_name, try_no))
@@ -565,7 +579,7 @@ class TUApiClient:
                 f.write(bytes(data, 'UTF-8'))
                 f.flush()
             resp = json.loads(data)
-            self.__enrich_last_data(resp)
+            self.__enrich_last_data(resp, method_name)
             if (check_result):
                 rslt = resp.get('result', None)
                 rmsg = resp.get('result_message') or []
@@ -1082,9 +1096,80 @@ def print_deck(res, *custom_suffix, mode=None):
 
     print('Grabbed deck: ' + out)
 
+def event_energy(data):
+    if not isinstance(data, dict):
+        return "?"
+    energy = data.get("energy", data)
+    if isinstance(energy, dict):
+        current = energy.get("battle_energy")
+        maximum = energy.get("max_battle_energy")
+    else:
+        current = energy
+        maximum = data.get("max_battle_energy")
+    if not str(current).isdecimal():
+        return "?"
+    return f"{current}/{maximum}" if str(maximum).isdecimal() else str(current)
+
+
+def active_events(events):
+    now = int(time.time())
+
+    def active(event):
+        if not isinstance(event, dict) or not event:
+            return False
+        try:
+            start = int(event.get("start_time") or 0)
+            end = int(event.get("end_time") or 0)
+        except (TypeError, ValueError):
+            return False
+        return start <= now and (not end or now < end)
+
+    brawl = events.get("active_brawl_data")
+    if active(brawl):
+        yield "Brawl", brawl, events.get("player_brawl_data")
+    war = events.get("active_war_event")
+    if active(war):
+        yield "Guild War", war, events.get("faction_war")
+    conquest = events.get("conquest_data")
+    if active(conquest):
+        yield "Conquest", conquest, conquest.get("user_conquest_data")
+    raids = events.get("current_raids")
+    info = events.get("raid_info")
+    if isinstance(raids, dict):
+        for raid_id, raid in raids.items():
+            player = info.get(raid_id) if isinstance(info, dict) else None
+            if isinstance(player, dict) and str(player.get("status", 0)) != "0":
+                continue
+            if active(raid):
+                yield "Raid", raid, player
+
+
+def status(client):
+    ud = client.lastUserData
+    print(f' << player [{ud.get("name", "?")}] Lv. {ud.get("level", "?")} >>')
+    print(f' * Gold: {ud.get("money", "?")}')
+    print(f' * Energy: {ud.get("energy", "?")}')
+    print(f' * Stamina: {ud.get("stamina", "?")}')
+    print(f' * SP: {ud.get("salvage", "?")}')
+    events = list(active_events(client.lastEventData))
+    if not events:
+        print(" * No active events.")
+    for kind, event, player in events:
+        name = event.get("name")
+        title = f"{kind} ({name})" if name and name != kind else kind
+        print(f" * {title} - Energy: {event_energy(player)}")
+
+
 def run_command(client, words):
     command = words[0].lower()
-    if command == "brawl" and len(words) == 2 and words[1].lower() == "rank":
+    if command in ("init", "status") and len(words) == 1:
+        if command == "init" or client.lastEventData is None or not client.lastUserData:
+            client.getUserAccount()
+            state = client.runInit()
+            if not state or not state.get("user_data"):
+                raise ApiError("Could not load account status")
+        status(client)
+    elif command == "brawl" and len(words) == 2 and words[1].lower() == "rank":
         show_brawl_rank(client)
     elif command == "brawl" and len(words) == 2 and words[1].lower() == "all":
         play_all_brawl(client)
@@ -1102,7 +1187,7 @@ def run_command(client, words):
     elif words == ["help"]:
         parser.print_help()
     else:
-        raise ApiError("Commands: hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
+        raise ApiError("Commands: init, status, hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
 
 
 def execute(client, words):
@@ -1540,19 +1625,11 @@ with PoolManager(1,
         try:
             if not args:
                 continue
-            if args[0] in ('arena', 'brawl', 'war', 'help'):
+            if args[0] in ('init', 'status', 'arena', 'brawl', 'war', 'help'):
                 execute(client, args)
                 continue
             if (args[0] in ('exit', 'quit')):
                 break
-            elif (args[0] == 'init'):
-                client.getUserAccount()
-                ud = client.runInit()['user_data']
-                print(f' << player [{ud["name"]}] Lv. {ud["level"]} >>')
-                print(f' * Gold: {ud["money"]}')
-                print(f' * Energy: {ud["energy"]}')
-                print(f' * Stamina: {ud["stamina"]}')
-                print(f' * SP: {ud["salvage"]}')
             elif (args[0] == 'grab'):
                 doGrabLastDeck(client, *args[1:])
             elif (args[0] == 'hunt'):
@@ -1576,7 +1653,7 @@ with PoolManager(1,
             else:
                 print(
                     f'ERROR: unknown command: {line} (supported: '
-                    f'[ init | grab | hunt | fuse | salvage | buyback | buy20 '
+                    f'[ init | status | grab | hunt | fuse | salvage | buyback | buy20 '
                     f'| card | dump | deck | dom | arena | brawl [all|rank] | war | help | exit/quit ])')
         except Exception as e:
             print(f'ERROR: failed processing command {args[0]}: {e}')
