@@ -60,8 +60,9 @@ BASIC_BODY_PARAMS = {
 # parse options
 parser = optparse.OptionParser(
     usage="%prog [options] [command]",
-    description="Commands: hunt, grab, arena [target_user_id], brawl, war [slot_id], exit. "
-                "Each battle command plays one fight. Arena defaults to the first "
+    description="Commands: hunt, grab, arena [target_user_id], brawl [all], war [slot_id], exit. "
+                "Use brawl all to spend available Brawl energy. Other battle commands "
+                "play one fight. Arena defaults to the first "
                 "available opponent and war to slot 1."
 )
 
@@ -843,6 +844,31 @@ def play_battle(client, mode, selection):
         print_deck(battle, mode=mode)
 
 
+def play_all_brawl(client):
+    previous_energy = None
+    completed = 0
+    while True:
+        state = client.battle_request("init")
+        if not state.get("active_brawl_data"):
+            print("No active Brawl.")
+            break
+        player = state.get("player_brawl_data")
+        energy = player.get("energy") if isinstance(player, dict) else None
+        remaining = energy.get("battle_energy") if isinstance(energy, dict) else energy
+        if not str(remaining).isdecimal():
+            raise ApiError("Cannot determine Brawl energy. Stopping.")
+        remaining = int(remaining)
+        if remaining == 0:
+            break
+        if previous_energy is not None and remaining >= previous_energy:
+            raise ApiError("Brawl energy did not decrease. Check the last battle with grab.")
+        print(f"Brawl energy: {remaining}")
+        play_battle(client, "brawl", None)
+        completed += 1
+        previous_energy = remaining
+    print(f"Brawl fights completed: {completed}")
+
+
 def doHuntAndEnrichUserDb(client):
     global orig_res
     res = orig_res = client.getHuntingTargets()
@@ -997,11 +1023,13 @@ def print_deck(res, *custom_suffix, mode=None):
 
 def run_command(client, words):
     command = words[0].lower()
-    if command in ("arena", "war", "brawl"):
+    if command == "brawl" and len(words) == 2 and words[1].lower() == "all":
+        play_all_brawl(client)
+    elif command in ("arena", "war", "brawl"):
         selection = None
         if len(words) > 1:
             if command == "brawl" or len(words) != 2 or not re.fullmatch(r"[1-9][0-9]*", words[1]):
-                raise ApiError("Expected arena [target_user_id], brawl or war [slot_id]")
+                raise ApiError("Expected arena [target_user_id], brawl [all] or war [slot_id]")
             selection = int(words[1])
         play_battle(client, command, selection)
     elif command == "grab":
@@ -1011,7 +1039,7 @@ def run_command(client, words):
     elif words == ["help"]:
         parser.print_help()
     else:
-        raise ApiError("Commands: hunt, grab, arena [target_user_id], brawl, war [slot_id], exit")
+        raise ApiError("Commands: hunt, grab, arena [target_user_id], brawl [all], war [slot_id], exit")
 
 
 def execute(client, words):
@@ -1486,7 +1514,7 @@ with PoolManager(1,
                 print(
                     f'ERROR: unknown command: {line} (supported: '
                     f'[ init | grab | hunt | fuse | salvage | buyback | buy20 '
-                    f'| card | dump | deck | dom | arena | brawl | war | help | exit/quit ])')
+                    f'| card | dump | deck | dom | arena | brawl [all] | war | help | exit/quit ])')
         except Exception as e:
             print(f'ERROR: failed processing command {args[0]}: {e}')
             import traceback
