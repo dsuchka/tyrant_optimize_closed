@@ -63,6 +63,7 @@ parser = optparse.OptionParser(
     usage="%prog [options] [command]",
     description="Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [refresh|target_user_id], brawl [all|rank], war [slot_id], exit. "
                 "Use status for cached account and event energy, init to refresh. "
+                "Use claim all or claim <brawl|war|raid|conquest> for event rewards. "
                 "Use arena refresh to reroll opponents for 50 gold without fighting. "
                 "Use brawl rank to see points and nearby ranks, or brawl all to spend "
                 "available Brawl energy. Other battle commands "
@@ -1175,6 +1176,58 @@ def status(client):
         print(f" * {title} - Energy: {event_energy(player)}")
 
 
+CLAIM_METHODS = {
+    "brawl": "claimBrawlRewards",
+    "war": "claimFactionWarRewards",
+    "conquest": "claimConquestReward",
+    "raid": "claimRaidReward",
+}
+
+
+def claim_rewards(client, event):
+    if event not in CLAIM_METHODS and event != "all":
+        raise ApiError("Usage: claim <all|brawl|war|raid|conquest>")
+
+    def collect(label, method, **params):
+        try:
+            reply = client.battle_request(method, **params)
+            cards = reply.get("new_cards_data") or reply.get("new_cards")
+            items = reply.get("new_items")
+            if not cards and not items and str(reply.get("result")).lower() not in ("1", "true"):
+                raise ApiError("Reward not confirmed")
+            print(f"{label}: reward claimed")
+            if cards:
+                print(f"  Cards: {cards}")
+            if items:
+                print(f"  Items: {items}")
+        except (ApiError, urllib3.exceptions.HTTPError, OSError, ValueError) as error:
+            if event != "all" and event != "raid":
+                raise
+            print(f"{label}: {error}")
+            return False
+        return True
+
+    for kind, method in CLAIM_METHODS.items():
+        if event not in ("all", kind):
+            continue
+        if kind != "raid":
+            collect(kind, method)
+            continue
+        raids = client.battle_request("getRaidInfo").get("raid_info") or {}
+        if not isinstance(raids, dict):
+            raise ApiError("Unexpected raid_info response")
+        pending = [rid for rid, info in raids.items()
+                   if isinstance(info, dict) and str(info.get("claimed_rewards")).lower() in ("0", "false")]
+        if not pending:
+            print("raid: no unclaimed rewards")
+        failed = 0
+        for rid in pending:
+            if not collect(f"raid #{rid}", method, raid_id=rid):
+                failed += 1
+        if failed and event == "raid":
+            raise ApiError(f"{failed} raid claim(s) not confirmed")
+
+
 def run_command(client, words):
     command = words[0].lower()
     if command in ("init", "status") and len(words) == 1:
@@ -1184,6 +1237,10 @@ def run_command(client, words):
             if not state or not state.get("user_data"):
                 raise ApiError("Could not load account status")
         status(client)
+    elif command == "claim":
+        claim_rewards(client, words[1].lower() if len(words) == 2 else "")
+    elif command in CLAIM_METHODS and words[1:] == ["claim"]:
+        claim_rewards(client, command)
     elif command == "upgrade" and words[1:] in (["deck"], ["deck", "preview"]):
         upgrade_deck(client, preview=len(words) == 3)
     elif command == "fuse" and words[1:] in (["deck"], ["deck", "preview"]):
@@ -1208,7 +1265,7 @@ def run_command(client, words):
     elif words == ["help"]:
         parser.print_help()
     else:
-        raise ApiError("Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [refresh|target_user_id], brawl [all|rank], war [slot_id], exit")
+        raise ApiError("Commands: init, status, claim <all|brawl|war|raid|conquest>, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [refresh|target_user_id], brawl [all|rank], war [slot_id], exit")
 
 
 def execute(client, words):
@@ -1778,7 +1835,8 @@ with PoolManager(1,
         try:
             if not args:
                 continue
-            if args[0] in ('init', 'status', 'upgrade', 'arena', 'brawl', 'war', 'help') or args[:2] == ['fuse', 'deck']:
+            if (args[0] in ('init', 'status', 'upgrade', 'arena', 'claim', 'help')
+                    or args[0] in CLAIM_METHODS or args[:2] == ['fuse', 'deck']):
                 execute(client, args)
                 continue
             if (args[0] in ('exit', 'quit')):
@@ -1806,7 +1864,7 @@ with PoolManager(1,
             else:
                 print(
                     f'ERROR: unknown command: {line} (supported: '
-                    f'[ init | status | grab | hunt | upgrade | fuse | salvage | buyback | buy20 '
+                    f'[ init | status | claim <all|brawl|war|raid|conquest> | grab | hunt | upgrade | fuse | salvage | buyback | buy20 '
                     f'| card | dump | deck | dom | arena [refresh|target_user_id] | brawl [all|rank] | war | help | exit/quit ])')
         except Exception as e:
             print(f'ERROR: failed processing command {args[0]}: {e}')

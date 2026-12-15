@@ -56,6 +56,11 @@ or `exit` to quit. For a single command, use one of the examples below.
 | --- | --- |
 | `tu_grabber init` | Refresh account data and show status. |
 | `tu_grabber status` | Show player resources, active event names and event energy. |
+| `tu_grabber claim all` | Try to collect rewards from all four event types. |
+| `tu_grabber claim brawl` | Collect Brawl rewards. |
+| `tu_grabber claim war` | Collect Guild War rewards. |
+| `tu_grabber claim raid` | Look up raid IDs and request each unclaimed raid reward. |
+| `tu_grabber claim conquest` | Collect Conquest rewards. |
 | `tu_grabber upgrade deck preview` | Estimate upgrades and remaining SP without spending anything. |
 | `tu_grabber upgrade deck` | Spend available SP on eligible cards in the active attack deck. |
 | `tu_grabber fuse deck preview` | List ready fusions in the active attack deck without changing anything. |
@@ -77,6 +82,10 @@ session. It runs `init` if the cache is empty, including on a standalone
 `tu_grabber status` call. Use `init` to refresh after energy regenerates.
 Status covers Brawl, Guild War, Conquest and Raid. Energy is shown as
 current/maximum when available. `?` means the server omitted the balance.
+
+You can also use `brawl claim`, `war claim`, `raid claim` or `conquest claim`.
+`claim all` reports each event separately. An event may still be running or
+its rewards may already have been collected. No claim starts a battle.
 
 `arena refresh` never retries the purchase automatically. If it times out,
 use `hunt` to see the current opponents for free and `init` to check your gold.
