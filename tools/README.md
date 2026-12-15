@@ -63,6 +63,7 @@ or `exit` to quit. For a single command, use one of the examples below.
 | `tu_grabber hunt` | List arena opponents and their IDs. |
 | `tu_grabber grab` | Show the opponent's deck from the last battle. |
 | `tu_grabber arena` | Fight the first available arena opponent. |
+| `tu_grabber arena refresh` | Spend **50 gold** once to refresh and list arena opponents without fighting. |
 | `tu_grabber arena 12345` | Fight a specific opponent. Replace 12345 with an ID from `hunt`. |
 | `tu_grabber brawl` | Play one Brawl fight. |
 | `tu_grabber brawl rank` | Show your rank, points and up to three ranks on each side without spending energy. |
@@ -76,6 +77,9 @@ session. It runs `init` if the cache is empty, including on a standalone
 `tu_grabber status` call. Use `init` to refresh after energy regenerates.
 Status covers Brawl, Guild War, Conquest and Raid. Energy is shown as
 current/maximum when available. `?` means the server omitted the balance.
+
+`arena refresh` never retries the purchase automatically. If it times out,
+use `hunt` to see the current opponents for free and `init` to check your gold.
 
 `brawl rank` marks your row with `>`. During a guild Brawl, it shows the
 guild standings and your personal points separately. Only ranks returned

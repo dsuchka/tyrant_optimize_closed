@@ -61,8 +61,9 @@ BASIC_BODY_PARAMS = {
 # parse options
 parser = optparse.OptionParser(
     usage="%prog [options] [command]",
-    description="Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit. "
+    description="Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [refresh|target_user_id], brawl [all|rank], war [slot_id], exit. "
                 "Use status for cached account and event energy, init to refresh. "
+                "Use arena refresh to reroll opponents for 50 gold without fighting. "
                 "Use brawl rank to see points and nearby ranks, or brawl all to spend "
                 "available Brawl energy. Other battle commands "
                 "play one fight. Arena defaults to the first "
@@ -604,7 +605,7 @@ class TUApiClient:
     def battle_request(self, message, **params):
         rd = self.__mkRequestData(message, params or {'dummy': 'data'})
         rd.updateBodyParams({'message': message})
-        # A retry after a timeout could spend another attack.
+        # A retry after a timeout could spend another attack or charge gold twice.
         return self.__run_api_req_with_retries(message, rd, tries=1, check_result=False,
                                                battle=True)
 
@@ -818,7 +819,7 @@ def arena_target(client, requested):
         uid = entry.get("user_id", key if isinstance(targets, dict) else None)
         if str(uid).isdigit() and int(uid) > 0 and requested in (None, int(uid)):
             return int(uid)
-    raise ApiError("No matching arena opponent. Run hunt to refresh the list.")
+    raise ApiError("No matching arena opponent. Run hunt to see the current list.")
 
 
 def play_battle(client, mode, selection):
@@ -946,14 +947,26 @@ def play_all_brawl(client):
     print(f"Brawl fights completed: {completed}")
 
 
-def doHuntAndEnrichUserDb(client):
+def doHuntAndEnrichUserDb(client, refresh=False):
     global orig_res
-    res = orig_res = client.getHuntingTargets()
+    if refresh:
+        res = client.battle_request("buyRivalsRefresh")
+        if not res.get("hunting_targets"):
+            raise ApiError("No opponents returned. Check hunt and init before spending gold again.")
+        gold = (res.get("user_data") or {}).get("money")
+        if gold is not None:
+            print(f"Gold: {gold}")
+    else:
+        res = client.getHuntingTargets()
+    orig_res = res
     if (not res) or ('hunting_targets' not in res):
         print('WARN: hunt failed')
         return
     res = res['hunting_targets']
-    for (uid, entry) in res.items():
+    entries = res.items() if isinstance(res, dict) else enumerate(res)
+    for uid, entry in entries:
+        if isinstance(res, dict) and 'user_id' not in entry:
+            entry = dict(entry, user_id=uid)
         new_entry = UserDbEntry(entry)
         print(f'arena {new_entry.user_id}  {new_entry}')
         old_entry = user_db.getByUserId(new_entry.user_id)
@@ -1175,6 +1188,8 @@ def run_command(client, words):
         upgrade_deck(client, preview=len(words) == 3)
     elif command == "fuse" and words[1:] in (["deck"], ["deck", "preview"]):
         fuse_deck(client, preview=len(words) == 3)
+    elif command == "arena" and len(words) == 2 and words[1].lower() == "refresh":
+        doHuntAndEnrichUserDb(client, refresh=True)
     elif command == "brawl" and len(words) == 2 and words[1].lower() == "rank":
         show_brawl_rank(client)
     elif command == "brawl" and len(words) == 2 and words[1].lower() == "all":
@@ -1183,7 +1198,7 @@ def run_command(client, words):
         selection = None
         if len(words) > 1:
             if command == "brawl" or len(words) != 2 or not re.fullmatch(r"[1-9][0-9]*", words[1]):
-                raise ApiError("Expected arena [target_user_id], brawl [all|rank] or war [slot_id]")
+                raise ApiError("Expected arena [refresh|target_user_id], brawl [all|rank] or war [slot_id]")
             selection = int(words[1])
         play_battle(client, command, selection)
     elif command == "grab":
@@ -1193,7 +1208,7 @@ def run_command(client, words):
     elif words == ["help"]:
         parser.print_help()
     else:
-        raise ApiError("Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [target_user_id], brawl [all|rank], war [slot_id], exit")
+        raise ApiError("Commands: init, status, upgrade deck [preview], fuse deck [preview], hunt, grab, arena [refresh|target_user_id], brawl [all|rank], war [slot_id], exit")
 
 
 def execute(client, words):
@@ -1792,7 +1807,7 @@ with PoolManager(1,
                 print(
                     f'ERROR: unknown command: {line} (supported: '
                     f'[ init | status | grab | hunt | upgrade | fuse | salvage | buyback | buy20 '
-                    f'| card | dump | deck | dom | arena | brawl [all|rank] | war | help | exit/quit ])')
+                    f'| card | dump | deck | dom | arena [refresh|target_user_id] | brawl [all|rank] | war | help | exit/quit ])')
         except Exception as e:
             print(f'ERROR: failed processing command {args[0]}: {e}')
             import traceback
